@@ -1,6 +1,10 @@
+
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Activity } from 'lucide-react'
+
+import { useAuth } from '@/app/contexts/AuthContext'
 import { supabase } from '@/lib/supabase'
 
 import Navbar from '@/components/Navbar'
@@ -11,7 +15,11 @@ import Viagens from '@/components/Viagens'
 import Manutencoes from '@/components/Manutencoes'
 import Abastecimentos from '@/components/Abastecimentos'
 
+const PAGE_SIZE = 1000
+
 export default function Home() {
+  const { isAdmin, loading } = useAuth()
+
   const [aba, setAba] = useState('Dashboard')
 
   const [totalVeiculos, setTotalVeiculos] = useState(0)
@@ -20,136 +28,310 @@ export default function Home() {
   const [totalManutencoes, setTotalManutencoes] = useState(0)
   const [totalAbastecimentos, setTotalAbastecimentos] = useState(0)
 
-  // Estados dos custos reais somados em R$
   const [custoTotalManutencao, setCustoTotalManutencao] = useState(0)
   const [custoTotalCombustivel, setCustoTotalCombustivel] = useState(0)
 
   const isFetchingRef = useRef(false)
+  const refreshPendingRef = useRef(false)
+  const isMountedRef = useRef(false)
 
-  async function carregarDashboard() {
-    if (isFetchingRef.current) return
+  const carregarDashboard = useCallback(async () => {
+    if (!isMountedRef.current) return
+
+    if (isFetchingRef.current) {
+      refreshPendingRef.current = true
+      return
+    }
+
     isFetchingRef.current = true
 
     try {
-      const [
-        resVeiculos,
-        resMotoristas,
-        resViagens,
-        resManutencoes,
-        resAbastecimentos
-      ] = await Promise.all([
-        supabase
-          .from('veiculos')
-          .select('*', { count: 'exact', head: true }),
+      do {
+        refreshPendingRef.current = false
 
-        supabase
-          .from('motoristas')
-          .select('*', { count: 'exact', head: true }),
+        // Contagens exatas das tabelas principais
+        const [
+          resVeiculos,
+          resMotoristas,
+          resViagens,
+        ] = await Promise.all([
+          supabase
+            .from('veiculos')
+            .select('*', { count: 'exact', head: true }),
 
-        supabase
-          .from('viagens')
-          .select('*', { count: 'exact', head: true }),
+          supabase
+            .from('motoristas')
+            .select('*', { count: 'exact', head: true }),
 
-        // Trazendo os valores da coluna 'custo'
-        supabase
-          .from('manutencoes')
-          .select('custo'),
+          supabase
+            .from('viagens')
+            .select('*', { count: 'exact', head: true }),
+        ])
 
-        // 🔍 CORRIGIDO: Trazendo os valores da sua coluna real chamada 'total'
-        supabase
-          .from('abastecimentos')
-          .select('total') 
-      ])
+        if (resVeiculos.error) throw resVeiculos.error
+        if (resMotoristas.error) throw resMotoristas.error
+        if (resViagens.error) throw resViagens.error
 
-      // 1. Definição das contagens operacionais normais
-      setTotalVeiculos(resVeiculos.count || 0)
-      setTotalMotoristas(resMotoristas.count || 0)
-      setTotalViagens(resViagens.count || 0)
-      setTotalManutencoes(resManutencoes.data?.length || 0)
-      setTotalAbastecimentos(resAbastecimentos.data?.length || 0)
+        // Busca paginada das manutenções
+        const carregarManutencoes = async () => {
+          let quantidade = 0
+          let custoTotal = 0
+          let inicio = 0
 
-      // 2. CÁLCULO DE SOMA DA MANUTENÇÃO (custo)
-      const somaManutencao = resManutencoes.data?.reduce((acc, item) => {
-        const valor = Number(item.custo)
-        return acc + (isNaN(valor) ? 0 : valor)
-      }, 0) || 0
+          while (true) {
+            const { data, error } = await supabase
+              .from('manutencoes')
+              .select('id, custo')
+              .order('id', { ascending: true })
+              .range(inicio, inicio + PAGE_SIZE - 1)
 
-      // 3. 🔍 CORRIGIDO: CÁLCULO DE SOMA DO COMBUSTÍVEL (Usando item.total)
-      const somaCombustivel = resAbastecimentos.data?.reduce((acc, item) => {
-        const valor = Number(item.total) 
-        return acc + (isNaN(valor) ? 0 : valor)
-      }, 0) || 0
+            if (error) throw error
 
-      setCustoTotalManutencao(somaManutencao)
-      setCustoTotalCombustivel(somaCombustivel)
+            const registros = data ?? []
+
+            quantidade += registros.length
+
+            for (const item of registros) {
+              const valor = Number(item.custo)
+
+              if (Number.isFinite(valor)) {
+                custoTotal += valor
+              }
+            }
+
+            if (registros.length < PAGE_SIZE) break
+
+            inicio += PAGE_SIZE
+          }
+
+          return { quantidade, custoTotal }
+        }
+
+        // Busca paginada dos abastecimentos
+        const carregarAbastecimentos = async () => {
+          let quantidade = 0
+          let custoTotal = 0
+          let inicio = 0
+
+          while (true) {
+            const { data, error } = await supabase
+              .from('abastecimentos')
+              .select('id, total, litros, valor_litro')
+              .order('id', { ascending: true })
+              .range(inicio, inicio + PAGE_SIZE - 1)
+
+            if (error) throw error
+
+            const registros = data ?? []
+
+            quantidade += registros.length
+
+            for (const item of registros) {
+              const valor = item.total !== null
+                ? Number(item.total)
+                : Number(item.litros) * Number(item.valor_litro)
+
+              if (Number.isFinite(valor)) {
+                custoTotal += valor
+              }
+            }
+
+            if (registros.length < PAGE_SIZE) break
+
+            inicio += PAGE_SIZE
+          }
+
+          return { quantidade, custoTotal }
+        }
+
+        const [manutencoes, abastecimentos] = await Promise.all([
+          carregarManutencoes(),
+          carregarAbastecimentos(),
+        ])
+
+        if (!isMountedRef.current) return
+
+        // Atualização dos indicadores
+        setTotalVeiculos(resVeiculos.count ?? 0)
+        setTotalMotoristas(resMotoristas.count ?? 0)
+        setTotalViagens(resViagens.count ?? 0)
+
+        setTotalManutencoes(manutencoes.quantidade)
+        setTotalAbastecimentos(abastecimentos.quantidade)
+
+        setCustoTotalManutencao(manutencoes.custoTotal)
+        setCustoTotalCombustivel(abastecimentos.custoTotal)
+
+      } while (
+        isMountedRef.current &&
+        refreshPendingRef.current
+      )
 
     } catch (error) {
-      console.error('Erro ao carregar dashboard:', error)
+      if (isMountedRef.current) {
+        console.error('Erro ao carregar dashboard:', error)
+      }
     } finally {
       isFetchingRef.current = false
     }
-  }
+  }, [])
 
+  // Inicialização e sincronização com Supabase
   useEffect(() => {
-    carregarDashboard()
+    isMountedRef.current = true
 
+    // Adia a carga inicial para evitar atualização síncrona no efeito
+    const initialLoad = window.setTimeout(() => {
+      void carregarDashboard()
+    }, 0)
+
+    // Inscrição nos eventos em tempo real
     const channel = supabase
       .channel('dashboard_realtime')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'veiculos' }, carregarDashboard)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'motoristas' }, carregarDashboard)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'viagens' }, carregarDashboard)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'manutencoes' }, carregarDashboard)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'abastecimentos' }, carregarDashboard)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'veiculos' },
+        () => void carregarDashboard()
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'motoristas' },
+        () => void carregarDashboard()
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'viagens' },
+        () => void carregarDashboard()
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'manutencoes' },
+        () => void carregarDashboard()
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'abastecimentos' },
+        () => void carregarDashboard()
+      )
       .subscribe()
 
-    const interval = setInterval(() => {
-      carregarDashboard()
+    // Atualização periódica de segurança
+    const interval = window.setInterval(() => {
+      void carregarDashboard()
     }, 10000)
 
     return () => {
-      clearInterval(interval)
-      supabase.removeChannel(channel)
+      isMountedRef.current = false
+
+      window.clearTimeout(initialLoad)
+      window.clearInterval(interval)
+
+      void supabase.removeChannel(channel)
     }
-  }, [])
+  }, [carregarDashboard])
 
   return (
-    <main className="min-h-screen bg-[#050505] text-white">
+    <main className="min-h-screen bg-[#0b1120] text-slate-100 lg:pl-[270px]">
+
       <Navbar aba={aba} setAba={setAba} />
 
-      <section className="max-w-7xl mx-auto p-6">
+      <div className="min-h-screen">
 
-        {aba === 'Dashboard' && (
-          <>
-            <Dashboard
-              totalVeiculos={totalVeiculos}
-              totalMotoristas={totalMotoristas}
-              totalViagens={totalViagens}
-              totalManutencoes={totalManutencoes}
-              totalAbastecimentos={totalAbastecimentos}
-              custoTotalManutencao={custoTotalManutencao}
-              custoTotalCombustivel={custoTotalCombustivel}
-            />
+        {/* Cabeçalho da página */}
+        <header className="border-b border-slate-800/80 bg-[#0b1120]/90 px-4 py-5 backdrop-blur-xl sm:px-6 lg:px-8">
+          <div className="mx-auto flex max-w-[1600px] flex-col justify-between gap-3 sm:flex-row sm:items-center">
 
-            <div className="mt-8 bg-zinc-900 border border-zinc-800 rounded-3xl p-10">
-              <h2 className="text-3xl font-black mb-4">
-                Bem-vindo ao LOGIX <span className="text-blue-600">FLOW</span>
+            <div>
+              <div className="mb-1 flex items-center gap-2 text-xs font-medium text-slate-500">
+                <span>LogixFlow</span>
+                <span>/</span>
+                <span className="text-emerald-400">{aba}</span>
+              </div>
+
+              <h2 className="text-2xl font-bold tracking-tight text-white">
+                {aba}
               </h2>
-              <p className="text-zinc-400 leading-7 max-w-2xl">
-                Sistema profissional para gerenciamento de frotas, motoristas, viagens, 
-                abastecimentos e manutenções, totalmente integrado com Supabase e 
-                sincronização em tempo real.
+
+              <p className="mt-1 text-sm text-slate-400">
+                {aba === 'Dashboard'
+                  ? 'Acompanhe os indicadores e o desempenho da sua frota.'
+                  : `Gerencie e acompanhe as informações de ${aba.toLowerCase()}.`}
               </p>
             </div>
-          </>
-        )}
 
-        {aba === 'Frota' && <Frota />}
-        {aba === 'Motoristas' && <Motoristas />}
-        {aba === 'Viagens' && <Viagens />}
-        {aba === 'Manutenções' && <Manutencoes />}
-        {aba === 'Abastecimentos' && <Abastecimentos />}
+            <div className="flex items-center gap-2 self-start rounded-full border border-emerald-500/20 bg-emerald-500/5 px-3 py-2 sm:self-auto">
+              <span className="h-2 w-2 rounded-full bg-emerald-400" />
+              <span className="text-xs font-semibold text-emerald-400">
+                Operação online
+              </span>
+            </div>
 
-      </section>
+          </div>
+        </header>
+
+        {/* Conteúdo dos módulos */}
+        <section className="mx-auto max-w-[1600px] p-4 sm:p-6 lg:p-8">
+
+          {aba === 'Dashboard' && (
+            <>
+              <Dashboard
+                totalVeiculos={totalVeiculos}
+                totalMotoristas={totalMotoristas}
+                totalViagens={totalViagens}
+                totalManutencoes={totalManutencoes}
+                totalAbastecimentos={totalAbastecimentos}
+                custoTotalManutencao={custoTotalManutencao}
+                custoTotalCombustivel={custoTotalCombustivel}
+              />
+
+              {/* Apresentação do sistema */}
+              <div className="mt-8 overflow-hidden rounded-2xl border border-slate-800 bg-gradient-to-br from-[#172235] to-[#111827] p-6 shadow-xl sm:p-8">
+
+                <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
+
+                  <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border border-emerald-500/20 bg-emerald-500/10">
+                    <Activity className="h-7 w-7 text-emerald-400" />
+                  </div>
+
+                  <div>
+                    <h3 className="text-xl font-black tracking-tight text-white sm:text-2xl">
+                      Bem-vindo ao LOGIX
+                      <span className="text-emerald-400">FLOW</span>
+                    </h3>
+
+                    <p className="mt-2 max-w-3xl text-sm leading-7 text-slate-400">
+                      Sistema demonstrativo para gerenciamento de frotas,
+                      motoristas, viagens, abastecimentos e manutenções,
+                      integrado ao Supabase com sincronização em tempo real.
+                      Os dados apresentados são fictícios.{' '}
+                      {loading
+                        ? 'Verificando perfil de acesso...'
+                        : isAdmin
+                          ? 'Administrador autenticado: acesso às operações de gerenciamento.'
+                          : 'Visitante: acesso somente para consulta.'}
+                    </p>
+                  </div>
+
+                </div>
+
+                <div className="mt-6 border-t border-slate-700/70 pt-4">
+                  <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-slate-500">
+                    AW TECHNOLOGY · Gestão inteligente de frotas
+                  </p>
+                </div>
+
+              </div>
+            </>
+          )}
+
+          {aba === 'Frota' && <Frota />}
+          {aba === 'Motoristas' && <Motoristas />}
+          {aba === 'Viagens' && <Viagens />}
+          {aba === 'Manutenções' && <Manutencoes />}
+          {aba === 'Abastecimentos' && <Abastecimentos />}
+
+        </section>
+      </div>
     </main>
   )
 }

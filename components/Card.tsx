@@ -1,73 +1,151 @@
+
 'use client'
+
+import type { ReactNode } from 'react'
 
 interface CardProps {
   titulo: string
   valor: number
   cor?: string
   descricao?: string
-  icone?: React.ReactNode
+  icone?: ReactNode
+  formato?: 'moeda' | 'numero'
 }
+
+const formatadorMoeda = new Intl.NumberFormat('pt-BR', {
+  style: 'currency',
+  currency: 'BRL',
+})
+
+const formatadorNumero = new Intl.NumberFormat('pt-BR')
+
+const titulosFinanceiros = [
+  'custo total',
+  'manutenção',
+  'combustível',
+  'custo por veículo',
+  'custo',
+]
 
 export default function Card({
   titulo,
   valor,
   cor = 'text-white',
   descricao,
-  icone
+  icone,
+  formato,
 }: CardProps) {
 
-  // 🇧🇷 Função para formatar o número se ele for um KPI financeiro
-  const formatarValor = (val: number) => {
-    const titulosFinanceiros = ['custo total', 'manutenção', 'combustível', 'custo por veículo', 'custo']
-    const ehFinanceiro = titulosFinanceiros.includes(titulo.toLowerCase().trim())
+  const ehFinanceiro =
+    formato === 'moeda' ||
+    (
+      formato !== 'numero' &&
+      titulosFinanceiros.includes(titulo.toLowerCase().trim())
+    )
 
-    if (ehFinanceiro) {
-      return new Intl.NumberFormat('pt-BR', {
-        style: 'currency',
-        currency: 'BRL'
-      }).format(val)
+  const formatarValor = () => {
+    if (!Number.isFinite(valor)) {
+      return '—'
     }
 
-    // Se não for financeiro (ex: quantidade de veículos), apenas formata com separador de milhar se necessário
-    return new Intl.NumberFormat('pt-BR').format(val)
+    return ehFinanceiro
+      ? formatadorMoeda.format(valor)
+      : formatadorNumero.format(valor)
   }
 
   return (
-    <div className="
-      bg-zinc-900
-      border border-zinc-800
-      rounded-3xl
-      p-6
-      transition-all
-      hover:border-zinc-700
-      hover:bg-zinc-800/40
-      shadow-lg shadow-black/20
-    ">
+    <div
+      className="
+        group relative
+        overflow-hidden
+        rounded-2xl
+        border border-[#263449]
+        bg-[#111827]
+        p-5 sm:p-6
+        shadow-lg shadow-black/10
+        transition-all duration-300
+        hover:border-[#10b981]/40
+        hover:bg-[#172235]
+        hover:shadow-xl hover:shadow-black/20
+      "
+    >
+      {/* DETALHE DECORATIVO */}
+      <div
+        className="
+          pointer-events-none
+          absolute right-0 top-0
+          h-24 w-24
+          rounded-full
+          bg-[#10b981]/5
+          blur-2xl
+          transition-all duration-300
+          group-hover:bg-[#10b981]/10
+        "
+      />
 
-      {/* HEADER */}
-      <div className="flex items-center justify-between">
-        <p className="text-zinc-500 text-sm uppercase tracking-wider">
+      {/* CABEÇALHO */}
+      <div className="relative flex items-center justify-between gap-3">
+
+        <p className="
+          text-xs font-semibold
+          uppercase tracking-[0.12em]
+          text-slate-400
+        ">
           {titulo}
         </p>
 
         {icone && (
-          <div className="text-zinc-400">
+          <div className="
+            flex h-10 w-10 shrink-0
+            items-center justify-center
+            rounded-xl
+            border border-[#10b981]/15
+            bg-[#10b981]/10
+            text-[#10b981]
+            transition-all duration-300
+            group-hover:border-[#10b981]/30
+            group-hover:bg-[#10b981]/15
+          ">
             {icone}
           </div>
         )}
+
       </div>
 
-      {/* VALOR FORMATADO INTELIGENTE */}
-      <h2 className={`text-4xl font-black mt-3 ${cor}`}>
-        {formatarValor(valor)}
-      </h2>
+      {/* VALOR */}
+      <div className="relative mt-5">
 
-      {/* DESCRIÇÃO (opcional) */}
+        <h2 className={`
+          break-words
+          text-3xl font-bold
+          tracking-tight
+          sm:text-4xl
+          ${cor}
+        `}>
+          {formatarValor()}
+        </h2>
+
+      </div>
+
+      {/* DESCRIÇÃO */}
       {descricao && (
-        <p className="text-zinc-500 text-sm mt-2">
+        <p className="
+          relative mt-3
+          text-sm leading-relaxed
+          text-slate-500
+        ">
           {descricao}
         </p>
       )}
+
+      {/* INDICADOR INFERIOR */}
+      <div className="
+        absolute bottom-0 left-0
+        h-[2px] w-0
+        bg-[#10b981]
+        transition-all duration-300
+        group-hover:w-full
+      " />
 
     </div>
   )

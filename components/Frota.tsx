@@ -1,11 +1,40 @@
+
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
-import { Plus, Car, Milestone, Calendar, Trash2, Edit3, X } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  Plus,
+  Car,
+  Milestone,
+  Calendar,
+  RefreshCw,
+  AlertCircle,
+  Trash2,
+  Edit3,
+  X,
+  Fuel,
+  Search,
+  Truck,
+  ShieldCheck,
+  Activity,
+  Tag,
+} from 'lucide-react'
+
 import { supabase } from '@/lib/supabase'
+import { useAuth } from '@/app/contexts/AuthContext'
 
 interface Veiculo {
   id: number
+  placa: string
+  modelo: string
+  marca: string | null
+  ano: number | null
+  tipo: string | null
+  status: string | null
+  km_atual: number | null
+}
+
+interface VeiculoForm {
   placa: string
   modelo: string
   marca: string
@@ -15,376 +44,927 @@ interface Veiculo {
   km_atual: number
 }
 
+const FORM_INICIAL: VeiculoForm = {
+  placa: '',
+  modelo: '',
+  marca: '',
+  ano: new Date().getFullYear(),
+  tipo: '',
+  status: 'DISPONIVEL',
+  km_atual: 0,
+}
+
 export default function Frota() {
+  const { isAdmin } = useAuth()
+
   const [veiculos, setVeiculos] = useState<Veiculo[]>([])
+  const [totalVeiculos, setTotalVeiculos] = useState(0)
   const [loading, setLoading] = useState(true)
+  const [erro, setErro] = useState<string | null>(null)
+  const [atualizando, setAtualizando] = useState(false)
+
   const [modalOpen, setModalOpen] = useState(false)
   const [editId, setEditId] = useState<number | null>(null)
-
-  const [form, setForm] = useState({
-    placa: '',
-    modelo: '',
-    marca: '',
-    ano: new Date().getFullYear(),
-    tipo: '',
-    status: 'ativo',
-    km_atual: 0
-  })
+  const [form, setForm] = useState<VeiculoForm>(FORM_INICIAL)
+  const [salvando, setSalvando] = useState(false)
+  const [excluindoId, setExcluindoId] = useState<number | null>(null)
+  const [erroAcao, setErroAcao] = useState<string | null>(null)
+  const [busca, setBusca] = useState('')
 
   const isFetchingRef = useRef(false)
+  const isMountedRef = useRef(false)
 
-  async function fetchData() {
+  const fetchData = useCallback(async () => {
     if (isFetchingRef.current) return
+
     isFetchingRef.current = true
 
+    if (isMountedRef.current) {
+      setAtualizando(true)
+    }
+
     try {
-      const { data, error } = await supabase
+      const { data, error, count } = await supabase
         .from('veiculos')
-        .select('*')
+        .select('*', { count: 'exact' })
         .order('placa')
 
-      if (error) {
-        console.error(error)
-        return
+      if (error) throw error
+
+      if (isMountedRef.current) {
+        setVeiculos((data || []) as Veiculo[])
+        setTotalVeiculos(count ?? 0)
+        setErro(null)
       }
-      setVeiculos(data || [])
-    } catch (error) {
+    } catch (error: unknown) {
       console.error('Erro ao buscar veículos:', error)
+
+      if (isMountedRef.current) {
+        setErro(
+          'Não foi possível carregar os veículos. Verifique sua conexão e tente novamente.'
+        )
+      }
     } finally {
-      setLoading(false)
       isFetchingRef.current = false
+
+      if (isMountedRef.current) {
+        setLoading(false)
+        setAtualizando(false)
+      }
     }
-  }
+  }, [])
 
   useEffect(() => {
-    fetchData()
+    isMountedRef.current = true
+
+    const timeoutId = window.setTimeout(() => {
+      void fetchData()
+    }, 0)
 
     const channel = supabase
       .channel('veiculos_realtime')
       .on(
         'postgres_changes',
-        { event: '*', schema: 'public', table: 'veiculos' },
-        () => { fetchData() }
+        {
+          event: '*',
+          schema: 'public',
+          table: 'veiculos',
+        },
+        () => {
+          void fetchData()
+        }
       )
       .subscribe()
 
     return () => {
-      supabase.removeChannel(channel)
+      isMountedRef.current = false
+      window.clearTimeout(timeoutId)
+      void supabase.removeChannel(channel)
     }
-  }, [])
+  }, [fetchData])
 
-  function resetForm() {
-    setForm({
-      placa: '',
-      modelo: '',
-      marca: '',
-      ano: new Date().getFullYear(),
-      tipo: '',
-      status: 'ativo',
-      km_atual: 0
-    })
+  function getStatusStyle(status: string | null) {
+    const normalized = status?.toLowerCase() || ''
+
+    if (
+      normalized === 'ativo' ||
+      normalized === 'disponivel' ||
+      normalized === 'disponível'
+    ) {
+      return 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+    }
+
+    if (
+      normalized === 'manutencao' ||
+      normalized === 'manutenção'
+    ) {
+      return 'bg-amber-500/10 text-amber-400 border-amber-500/20'
+    }
+
+    if (
+      normalized === 'ocupado' ||
+      normalized === 'em viagem'
+    ) {
+      return 'bg-sky-500/10 text-sky-400 border-sky-500/20'
+    }
+
+    return 'bg-slate-500/10 text-slate-400 border-slate-500/20'
   }
 
-  function openCreate() {
+  function formatarStatusTexto(status: string | null) {
+    const normalized = status?.toLowerCase() || ''
+
+    if (
+      normalized === 'manutencao' ||
+      normalized === 'manutenção'
+    ) {
+      return 'Em Manutenção'
+    }
+
+    if (
+      normalized === 'ativo' ||
+      normalized === 'disponivel' ||
+      normalized === 'disponível'
+    ) {
+      return 'Disponível'
+    }
+
+    if (
+      normalized === 'ocupado' ||
+      normalized === 'em viagem'
+    ) {
+      return 'Em Viagem'
+    }
+
+    if (normalized === 'inativo') return 'Inativo'
+
+    return status || 'Não informado'
+  }
+
+  const veiculosFiltrados = veiculos.filter((veiculo) => {
+    const termo = busca.trim().toLowerCase()
+
+    if (!termo) return true
+
+    return [
+      veiculo.placa,
+      veiculo.modelo,
+      veiculo.marca,
+      veiculo.tipo,
+      veiculo.status,
+      String(veiculo.ano ?? ''),
+    ].some((campo) => campo?.toLowerCase().includes(termo))
+  })
+
+  const disponiveis = veiculos.filter((veiculo) => {
+    const status = veiculo.status?.toLowerCase() || ''
+
+    return [
+      'ativo',
+      'disponivel',
+      'disponível',
+    ].includes(status)
+  }).length
+
+  const emManutencao = veiculos.filter((veiculo) => {
+    const status = veiculo.status?.toLowerCase() || ''
+
+    return [
+      'manutencao',
+      'manutenção',
+    ].includes(status)
+  }).length
+
+  const emViagem = veiculos.filter((veiculo) => {
+    const status = veiculo.status?.toLowerCase() || ''
+
+    return [
+      'ocupado',
+      'em viagem',
+    ].includes(status)
+  }).length
+
+  function abrirCadastro() {
+    if (!isAdmin) return
+
     setEditId(null)
-    resetForm()
+    setForm({ ...FORM_INICIAL })
+    setErroAcao(null)
     setModalOpen(true)
   }
 
-  function openEdit(v: Veiculo) {
-    setEditId(v.id)
+  function abrirEdicao(veiculo: Veiculo) {
+    if (!isAdmin) return
+
+    setEditId(veiculo.id)
+
     setForm({
-      placa: v.placa,
-      modelo: v.modelo,
-      marca: v.marca,
-      ano: v.ano,
-      tipo: v.tipo,
-      status: v.status,
-      km_atual: v.km_atual
+      placa: veiculo.placa || '',
+      modelo: veiculo.modelo || '',
+      marca: veiculo.marca || '',
+      ano: veiculo.ano || new Date().getFullYear(),
+      tipo: veiculo.tipo || '',
+      status: veiculo.status || 'DISPONIVEL',
+      km_atual: Number(veiculo.km_atual || 0),
     })
+
+    setErroAcao(null)
     setModalOpen(true)
   }
 
-  async function saveVehicle() {
-    let response
-    if (editId) {
-      response = await supabase
-        .from('veiculos')
-        .update(form)
-        .eq('id', editId)
-    } else {
-      response = await supabase
-        .from('veiculos')
-        .insert([form])
-    }
+  function fecharModal() {
+    if (salvando) return
 
-    if (response.error) {
-      console.error(response.error)
-      alert(response.error.message)
+    setModalOpen(false)
+    setEditId(null)
+    setForm({ ...FORM_INICIAL })
+    setErroAcao(null)
+  }
+
+  async function salvarVeiculo() {
+    if (!isAdmin || salvando) return
+
+    if (!form.placa.trim() || !form.modelo.trim()) {
+      setErroAcao('Preencha a placa e o modelo do veículo.')
       return
     }
 
-    setModalOpen(false)
-    resetForm()
-    setEditId(null)
-    fetchData()
+    if (
+      form.ano < 1900 ||
+      form.ano > new Date().getFullYear() + 1
+    ) {
+      setErroAcao('Informe um ano de fabricação válido.')
+      return
+    }
+
+    if (form.km_atual < 0) {
+      setErroAcao('A quilometragem não pode ser negativa.')
+      return
+    }
+
+    setSalvando(true)
+    setErroAcao(null)
+
+    try {
+      const dados = {
+        placa: form.placa.trim().toUpperCase(),
+        modelo: form.modelo.trim(),
+        marca: form.marca.trim() || null,
+        ano: form.ano,
+        tipo: form.tipo.trim() || null,
+        status: form.status,
+        km_atual: form.km_atual,
+      }
+
+      const response = editId
+        ? await supabase
+            .from('veiculos')
+            .update(dados)
+            .eq('id', editId)
+        : await supabase
+            .from('veiculos')
+            .insert([dados])
+
+      if (response.error) throw response.error
+
+      setModalOpen(false)
+      setEditId(null)
+      setForm({ ...FORM_INICIAL })
+
+      await fetchData()
+    } catch (error: unknown) {
+      console.error('Erro ao salvar veículo:', error)
+
+      setErroAcao(
+        error instanceof Error
+          ? error.message
+          : 'Não foi possível salvar o veículo.'
+      )
+    } finally {
+      setSalvando(false)
+    }
   }
 
-  async function deleteVehicle(id: number) {
-    if (!confirm('Deseja realmente remover este veículo da frota?')) return
-    await supabase.from('veiculos').delete().eq('id', id)
-    fetchData()
+  async function excluirVeiculo(id: number) {
+    if (!isAdmin || excluindoId !== null) return
+
+    const confirmar = window.confirm(
+      'Deseja realmente remover este veículo da frota?'
+    )
+
+    if (!confirmar) return
+
+    setExcluindoId(id)
+    setErroAcao(null)
+
+    try {
+      const { error } = await supabase
+        .from('veiculos')
+        .delete()
+        .eq('id', id)
+
+      if (error) throw error
+
+      await fetchData()
+    } catch (error: unknown) {
+      console.error('Erro ao excluir veículo:', error)
+
+      window.alert(
+        error instanceof Error
+          ? `Não foi possível excluir o veículo: ${error.message}`
+          : 'Não foi possível excluir o veículo.'
+      )
+    } finally {
+      setExcluindoId(null)
+    }
   }
 
-  // MAPEAMENTO INTELIGENTE DE CORES E TEXTOS DE STATUS
-  const getStatusStyle = (status: string) => {
-    const s = status?.toLowerCase() || ''
-    if (s === 'ativo') {
-      return 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-    }
-    if (s === 'manutencao' || s === 'manutenção') {
-      return 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
-    }
-    if (s === 'ocupado' || s === 'em viagem') {
-      return 'bg-blue-500/10 text-blue-400 border border-blue-500/20'
-    }
-    return 'bg-zinc-500/10 text-zinc-400 border border-zinc-500/20'
-  }
+  const camposInput =
+    'w-full rounded-xl border border-slate-700 bg-[#0b1120] px-4 py-3 text-sm text-white outline-none transition placeholder:text-slate-600 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/10'
 
-  const formatarStatusTexto = (status: string) => {
-    const s = status?.toLowerCase() || ''
-    if (s === 'manutencao' || s === 'manutenção') return 'Em Manutenção'
-    if (s === 'ativo') return 'Disponível'
-    if (s === 'ocupado') return 'Em Viagem'
-    return status
-  }
+  const camposLabel =
+    'mb-2 block text-[11px] font-bold uppercase tracking-wider text-slate-400'
 
   return (
-    <div className="space-y-8 text-white p-6 max-w-7xl mx-auto">
-      {/* HEADER */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <div className="mx-auto max-w-[1600px] space-y-7 text-slate-100">
+
+      {/* CABEÇALHO */}
+      <section className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div>
-          <h2 className="text-3xl font-black text-white tracking-tight">Frota</h2>
-          <p className="text-zinc-500 mt-1">Gerenciamento e monitoramento dos ativos da sua operação.</p>
+          <div className="mb-2 flex items-center gap-2">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+            <span className="text-[10px] font-bold uppercase tracking-[0.22em] text-emerald-400">
+              Gestão operacional
+            </span>
+          </div>
+
+          <h2 className="text-2xl font-black tracking-tight text-white sm:text-3xl">
+            Frota de Veículos
+          </h2>
+
+          <p className="mt-2 text-sm text-slate-400">
+            Visualização e gerenciamento dos veículos da operação.
+          </p>
         </div>
 
-        <button
-          onClick={openCreate}
-          className="bg-blue-600 hover:bg-blue-500 text-white transition-all px-5 py-3 rounded-2xl font-bold flex items-center justify-center gap-2 shadow-lg shadow-blue-600/10"
-        >
-          <Plus size={20} />
-          Novo Veículo
-        </button>
-      </div>
+        {isAdmin ? (
+          <button
+            type="button"
+            onClick={abrirCadastro}
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 py-3 text-sm font-bold text-[#06251c] shadow-lg shadow-emerald-500/10 transition hover:bg-emerald-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:ring-offset-2 focus-visible:ring-offset-[#0b1120]"
+          >
+            <Plus size={19} />
+            Novo Veículo
+          </button>
+        ) : (
+          <div className="flex items-center gap-2 rounded-xl border border-emerald-500/20 bg-emerald-500/5 px-4 py-3 text-xs font-semibold text-emerald-400">
+            <ShieldCheck size={16} />
+            Modo demonstração · Somente leitura
+          </div>
+        )}
+      </section>
 
+      {/* INDICADORES DA FROTA */}
+      {!loading && !erro && (
+        <section className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+
+          <div className="rounded-2xl border border-slate-800 bg-[#111827] p-4 sm:p-5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-400">
+                Total de veículos
+              </span>
+
+              <Car className="h-5 w-5 text-emerald-400" />
+            </div>
+
+            <p className="mt-4 text-3xl font-black text-white">
+              {totalVeiculos}
+            </p>
+
+            <p className="mt-1 text-[11px] text-slate-500">
+              Registros cadastrados
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-slate-800 bg-[#111827] p-4 sm:p-5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-400">
+                Disponíveis
+              </span>
+
+              <Activity className="h-5 w-5 text-emerald-400" />
+            </div>
+
+            <p className="mt-4 text-3xl font-black text-emerald-400">
+              {disponiveis}
+            </p>
+
+            <p className="mt-1 text-[11px] text-slate-500">
+              Prontos para operação
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-slate-800 bg-[#111827] p-4 sm:p-5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-400">
+                Em viagem
+              </span>
+
+              <Truck className="h-5 w-5 text-sky-400" />
+            </div>
+
+            <p className="mt-4 text-3xl font-black text-sky-400">
+              {emViagem}
+            </p>
+
+            <p className="mt-1 text-[11px] text-slate-500">
+              Veículos em operação
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-slate-800 bg-[#111827] p-4 sm:p-5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-400">
+                Em manutenção
+              </span>
+
+              <WrenchIcon />
+            </div>
+
+            <p className="mt-4 text-3xl font-black text-amber-400">
+              {emManutencao}
+            </p>
+
+            <p className="mt-1 text-[11px] text-slate-500">
+              Indisponíveis temporariamente
+            </p>
+          </div>
+
+        </section>
+      )}
+
+      {/* CARREGAMENTO */}
       {loading && (
-        <div className="bg-zinc-900/50 border border-zinc-800 rounded-3xl p-12 text-center text-zinc-500 animate-pulse">
-          Buscando registros na base de dados...
+        <div className="rounded-2xl border border-slate-800 bg-[#111827] p-12 text-center">
+          <RefreshCw className="mx-auto h-7 w-7 animate-spin text-emerald-400" />
+
+          <p className="mt-4 text-sm font-medium text-slate-400">
+            Buscando veículos na base de dados...
+          </p>
         </div>
       )}
 
-      {/* GRID DE CARDS */}
-      {!loading && (
-        <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
-          {veiculos.map((veiculo) => (
-            <div
-              key={veiculo.id}
-              className="bg-zinc-900 border border-zinc-800/80 rounded-3xl p-6 flex flex-col justify-between hover:border-zinc-700/80 transition-all duration-300 group shadow-xl"
-            >
-              <div>
-                {/* Topo do Card */}
-                <div className="flex items-start justify-between gap-2">
-                  <div className="truncate flex-1">
-                    <span className="text-xs uppercase font-semibold tracking-widest text-zinc-500">{veiculo.marca || 'Sem Marca'}</span>
-                    <h3 className="text-2xl font-black text-white tracking-tight mt-0.5 group-hover:text-blue-400 transition-colors uppercase">
-                      {veiculo.placa}
-                    </h3>
-                    <p className="text-zinc-400 text-sm mt-1 font-medium truncate">{veiculo.modelo}</p>
-                  </div>
-                  <span className={`px-3 py-1 rounded-xl text-[10px] font-black uppercase tracking-wider whitespace-nowrap ${getStatusStyle(veiculo.status)}`}>
-                    {formatarStatusTexto(veiculo.status)}
-                  </span>
-                </div>
+      {/* ERRO DE CONSULTA */}
+      {!loading && erro && (
+        <div className="rounded-2xl border border-red-500/20 bg-red-500/5 p-8 text-center">
+          <AlertCircle size={32} className="mx-auto mb-3 text-red-400" />
 
-                {/* Divisor */}
-                <hr className="border-zinc-800/60 my-5" />
+          <p className="font-semibold text-red-300">
+            Erro ao carregar a frota
+          </p>
 
-                {/* Info Técnica Básica */}
-                <div className="grid grid-cols-2 gap-4 text-sm text-zinc-400">
-                  <div className="flex items-center gap-2 bg-zinc-950/40 p-3 rounded-xl border border-zinc-800/40">
-                    <Milestone size={16} className="text-blue-500 flex-shrink-0" />
-                    <div>
-                      <p className="text-[10px] uppercase text-zinc-500 font-bold tracking-wider">Quilometragem</p>
-                      <p className="text-white font-bold mt-0.5 font-mono">{(veiculo.km_atual || 0).toLocaleString('pt-BR')} KM</p>
-                    </div>
-                  </div>
+          <p className="mt-2 text-sm text-slate-400">
+            {erro}
+          </p>
 
-                  <div className="flex items-center gap-2 bg-zinc-950/40 p-3 rounded-xl border border-zinc-800/40">
-                    <Calendar size={16} className="text-purple-500 flex-shrink-0" />
-                    <div>
-                      <p className="text-[10px] uppercase text-zinc-500 font-bold tracking-wider">Ano Fab.</p>
-                      <p className="text-white font-bold mt-0.5 font-mono">{veiculo.ano}</p>
-                    </div>
-                  </div>
-                </div>
-
-                {veiculo.tipo && (
-                  <p className="text-xs text-zinc-500 mt-4 flex items-center gap-1.5% truncate">
-                    <Car size={12} className="text-zinc-600" /> Categoria: <span className="text-zinc-400 font-medium">{veiculo.tipo}</span>
-                  </p>
-                )}
-              </div>
-
-              {/* Botões de Ação */}
-              <div className="flex gap-2 mt-6 pt-4 border-t border-zinc-800/40">
-                <button
-                  onClick={() => openEdit(veiculo)}
-                  className="flex-1 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 font-bold py-2.5 px-4 rounded-xl text-xs flex items-center justify-center gap-1.5 transition"
-                >
-                  <Edit3 size={14} /> Editar
-                </button>
-                <button
-                  onClick={() => deleteVehicle(veiculo.id)}
-                  className="bg-red-500/10 hover:bg-red-500/20 text-red-400 font-bold py-2.5 px-4 rounded-xl text-xs flex items-center justify-center gap-1.5 transition border border-red-500/10"
-                >
-                  <Trash2 size={14} /> Excluir
-                </button>
-              </div>
-            </div>
-          ))}
-
-          {veiculos.length === 0 && (
-            <div className="col-span-full bg-zinc-900/30 border border-zinc-800 border-dashed rounded-3xl p-12 text-center text-zinc-500">
-              Nenhum veículo cadastrado na frota até o momento.
-            </div>
-          )}
+          <button
+            type="button"
+            onClick={() => void fetchData()}
+            disabled={atualizando}
+            className="mt-5 inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-800 px-5 py-2.5 text-sm font-bold text-white transition hover:bg-slate-700 disabled:opacity-50"
+          >
+            <RefreshCw
+              size={15}
+              className={atualizando ? 'animate-spin' : ''}
+            />
+            Tentar novamente
+          </button>
         </div>
       )}
 
-      {/* MODAL RESPONSIVO */}
-      {modalOpen && (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-50 p-4 transition-all">
-          <div className="bg-zinc-950 border border-zinc-800 p-6 sm:p-8 rounded-3xl w-full max-w-xl space-y-6 shadow-2xl relative text-zinc-300">
-            
-            <button 
-              onClick={() => setModalOpen(false)}
-              className="absolute top-4 right-4 text-zinc-500 hover:text-white transition"
-            >
-              <X size={20} />
-            </button>
+      {/* LISTAGEM */}
+      {!loading && !erro && (
+        <section className="space-y-5">
+
+          <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
 
             <div>
-              <h2 className="text-2xl font-black text-white tracking-tight">
-                {editId ? 'Editar Veículo' : 'Novo Veículo'}
-              </h2>
-              <p className="text-zinc-500 text-xs mt-1">Preencha as especificações técnicas básicas do ativo.</p>
+              <h3 className="text-base font-bold text-white">
+                Veículos cadastrados
+              </h3>
+
+              <p className="mt-1 text-xs text-slate-500">
+                {totalVeiculos}{' '}
+                {totalVeiculos === 1
+                  ? 'veículo registrado'
+                  : 'veículos registrados'}
+              </p>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {/* PLACA */}
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-zinc-400 uppercase tracking-wider">Placa</label>
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <div className="relative">
+                <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+
                 <input
-                  className="w-full p-3 rounded-xl bg-zinc-900 border border-zinc-800 text-white focus:outline-none focus:border-blue-500 transition text-sm font-semibold uppercase placeholder:normal-case"
-                  placeholder="ABC-1234"
-                  value={form.placa}
-                  onChange={e => setForm({ ...form, placa: e.target.value })}
+                  type="search"
+                  value={busca}
+                  onChange={(e) => setBusca(e.target.value)}
+                  placeholder="Buscar veículo..."
+                  className="w-full rounded-xl border border-slate-800 bg-[#111827] py-2.5 pl-10 pr-4 text-sm text-white outline-none transition placeholder:text-slate-600 focus:border-emerald-500 sm:w-64"
                 />
               </div>
 
-              {/* STATUS */}
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-zinc-400 uppercase tracking-wider">Status Operacional</label>
-                <select
-                  className="w-full p-3 rounded-xl bg-zinc-900 border border-zinc-800 text-white focus:outline-none focus:border-blue-500 transition text-sm font-medium"
-                  value={form.status}
-                  onChange={e => setForm({ ...form, status: e.target.value })}
-                >
-                  <option value="ativo">Disponível (Ativo)</option>
-                  <option value="manutencao">Em Manutenção</option>
-                  <option value="ocupado">Em Viagem (Ocupado)</option>
-                  <option value="inativo">Inativo</option>
-                </select>
-              </div>
-
-              {/* MARCA */}
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-zinc-400 uppercase tracking-wider">Marca</label>
-                <input
-                  className="w-full p-3 rounded-xl bg-zinc-900 border border-zinc-800 text-white focus:outline-none focus:border-blue-500 transition text-sm"
-                  placeholder="Ex: Volvo, Scania, Fiat..."
-                  value={form.marca}
-                  onChange={e => setForm({ ...form, marca: e.target.value })}
-                />
-              </div>
-
-              {/* MODELO */}
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-zinc-400 uppercase tracking-wider">Modelo</label>
-                <input
-                  className="w-full p-3 rounded-xl bg-zinc-900 border border-zinc-800 text-white focus:outline-none focus:border-blue-500 transition text-sm"
-                  placeholder="Ex: FH 540 / Uno 1.0"
-                  value={form.modelo}
-                  onChange={e => setForm({ ...form, modelo: e.target.value })}
-                />
-              </div>
-
-              {/* TIPO */}
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-zinc-400 uppercase tracking-wider">Tipo / Categoria</label>
-                <input
-                  className="w-full p-3 rounded-xl bg-zinc-900 border border-zinc-800 text-white focus:outline-none focus:border-blue-500 transition text-sm"
-                  placeholder="Ex: Caminhão, Van, Passeio"
-                  value={form.tipo}
-                  onChange={e => setForm({ ...form, tipo: e.target.value })}
-                />
-              </div>
-
-              {/* ANO */}
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-zinc-400 uppercase tracking-wider">Ano Fabricação</label>
-                <input
-                  type="number"
-                  className="w-full p-3 rounded-xl bg-zinc-900 border border-zinc-800 text-white focus:outline-none focus:border-blue-500 transition text-sm font-mono"
-                  value={form.ano || ''}
-                  onChange={e => setForm({ ...form, ano: Number(e.target.value) })}
-                />
-              </div>
-
-              {/* KM ATUAL */}
-              <div className="col-span-1 sm:col-span-2 space-y-1.5">
-                <label className="text-xs font-bold text-zinc-400 uppercase tracking-wider">Odômetro (KM Atual)</label>
-                <input
-                  type="number"
-                  className="w-full p-3 rounded-xl bg-zinc-900 border border-zinc-800 text-white focus:outline-none focus:border-blue-500 transition text-sm font-mono"
-                  placeholder="Ex: 85000"
-                  value={form.km_atual || ''}
-                  onChange={e => setForm({ ...form, km_atual: Number(e.target.value) })}
-                />
-              </div>
-            </div>
-
-            {/* BOTÕES DE AÇÃO */}
-            <div className="flex justify-end gap-3 pt-4 border-t border-zinc-900">
               <button
                 type="button"
-                onClick={() => setModalOpen(false)}
-                className="px-5 py-2.5 text-zinc-400 hover:text-white bg-zinc-900 hover:bg-zinc-850 rounded-xl transition font-medium text-sm"
+                onClick={() => void fetchData()}
+                disabled={atualizando}
+                className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-800 bg-[#111827] px-4 py-2.5 text-xs font-semibold text-slate-300 transition hover:border-slate-700 hover:text-white disabled:opacity-50"
               >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={saveVehicle}
-                className="px-5 py-2.5 bg-blue-600 hover:bg-blue-500 text-white rounded-xl transition font-bold text-sm shadow-lg shadow-blue-600/10"
-              >
-                Salvar Veículo
+                <RefreshCw
+                  size={14}
+                  className={atualizando ? 'animate-spin' : ''}
+                />
+                Atualizar
               </button>
             </div>
 
           </div>
+
+          {erroAcao && (
+            <div className="rounded-xl border border-red-500/20 bg-red-500/5 p-4 text-sm text-red-300">
+              {erroAcao}
+            </div>
+          )}
+
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+
+            {veiculosFiltrados.map((veiculo) => (
+              <article
+                key={veiculo.id}
+                className="group flex flex-col justify-between overflow-hidden rounded-2xl border border-slate-800 bg-[#111827] transition duration-300 hover:-translate-y-1 hover:border-slate-700 hover:bg-[#151f30]"
+              >
+                <div className="p-5 sm:p-6">
+
+                  {/* IDENTIFICAÇÃO */}
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+
+                      <div className="flex items-center gap-2">
+                        <span className="truncate text-[10px] font-bold uppercase tracking-[0.18em] text-slate-500">
+                          {veiculo.marca || 'Sem Marca'}
+                        </span>
+                      </div>
+
+                      <h3 className="mt-2 truncate text-2xl font-black tracking-tight text-white transition group-hover:text-emerald-400">
+                        {veiculo.placa}
+                      </h3>
+
+                      <p className="mt-1 truncate text-sm font-medium text-slate-400">
+                        {veiculo.modelo}
+                      </p>
+                    </div>
+
+                    <span
+                      className={`shrink-0 rounded-lg border px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-wide ${getStatusStyle(veiculo.status)}`}
+                    >
+                      {formatarStatusTexto(veiculo.status)}
+                    </span>
+                  </div>
+
+                  <div className="my-5 border-t border-slate-800" />
+
+                  {/* DADOS TÉCNICOS */}
+                  <div className="grid grid-cols-2 gap-3">
+
+                    <div className="rounded-xl border border-slate-800 bg-[#0b1120]/70 p-3">
+                      <div className="flex items-center gap-2 text-slate-500">
+                        <Milestone size={15} className="text-emerald-400" />
+
+                        <span className="text-[10px] font-bold uppercase tracking-wider">
+                          Quilometragem
+                        </span>
+                      </div>
+
+                      <p className="mt-2 break-words font-mono text-sm font-bold text-white">
+                        {Number(veiculo.km_atual || 0).toLocaleString('pt-BR')} KM
+                      </p>
+                    </div>
+
+                    <div className="rounded-xl border border-slate-800 bg-[#0b1120]/70 p-3">
+                      <div className="flex items-center gap-2 text-slate-500">
+                        <Calendar size={15} className="text-sky-400" />
+
+                        <span className="text-[10px] font-bold uppercase tracking-wider">
+                          Ano fabricação
+                        </span>
+                      </div>
+
+                      <p className="mt-2 font-mono text-sm font-bold text-white">
+                        {veiculo.ano || 'Não informado'}
+                      </p>
+                    </div>
+
+                  </div>
+
+                  {veiculo.tipo && (
+                    <div className="mt-4 flex items-center gap-2 text-xs text-slate-500">
+                      <Tag size={14} className="shrink-0 text-slate-600" />
+
+                      <span>Categoria:</span>
+
+                      <span className="truncate font-semibold text-slate-300">
+                        {veiculo.tipo}
+                      </span>
+                    </div>
+                  )}
+
+                </div>
+
+                {/* AÇÕES */}
+                <div className="border-t border-slate-800 px-5 py-4 sm:px-6">
+
+                  {isAdmin ? (
+                    <div className="flex gap-2">
+
+                      <button
+                        type="button"
+                        onClick={() => abrirEdicao(veiculo)}
+                        className="flex flex-1 items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-800/70 px-3 py-2.5 text-xs font-bold text-slate-300 transition hover:border-emerald-500/30 hover:bg-emerald-500/10 hover:text-emerald-400"
+                      >
+                        <Edit3 size={14} />
+                        Editar
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => void excluirVeiculo(veiculo.id)}
+                        disabled={excluindoId !== null}
+                        className="flex items-center justify-center gap-2 rounded-xl border border-red-500/20 bg-red-500/5 px-3 py-2.5 text-xs font-bold text-red-400 transition hover:bg-red-500/10 disabled:opacity-50"
+                      >
+                        {excluindoId === veiculo.id ? (
+                          <RefreshCw size={14} className="animate-spin" />
+                        ) : (
+                          <Trash2 size={14} />
+                        )}
+
+                        Excluir
+                      </button>
+
+                    </div>
+                  ) : (
+                    <div className="flex items-center justify-center gap-2 text-xs text-slate-500">
+                      <ShieldCheck size={14} />
+                      Registro disponível apenas para consulta
+                    </div>
+                  )}
+
+                </div>
+              </article>
+            ))}
+
+            {veiculosFiltrados.length === 0 && (
+              <div className="col-span-full rounded-2xl border border-dashed border-slate-700 bg-[#111827]/50 p-12 text-center">
+                <Car className="mx-auto h-9 w-9 text-slate-600" />
+
+                <p className="mt-4 font-semibold text-slate-300">
+                  {busca
+                    ? 'Nenhum veículo encontrado'
+                    : 'Nenhum veículo cadastrado'}
+                </p>
+
+                <p className="mt-2 text-sm text-slate-500">
+                  {busca
+                    ? 'Tente pesquisar usando outra placa, marca ou modelo.'
+                    : 'Os veículos cadastrados serão exibidos nesta área.'}
+                </p>
+              </div>
+            )}
+
+          </div>
+        </section>
+      )}
+
+      {/* MODAL DE CADASTRO / EDIÇÃO */}
+      {modalOpen && isAdmin && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/80 p-3 backdrop-blur-sm sm:p-5"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) fecharModal()
+          }}
+        >
+          <div className="relative my-auto max-h-[94vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-700 bg-[#111827] p-5 shadow-2xl sm:p-7">
+
+            <button
+              type="button"
+              onClick={fecharModal}
+              disabled={salvando}
+              className="absolute right-4 top-4 rounded-lg p-2 text-slate-500 transition hover:bg-slate-800 hover:text-white disabled:opacity-50"
+              aria-label="Fechar formulário"
+            >
+              <X size={19} />
+            </button>
+
+            <div className="mb-7 pr-10">
+              <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl border border-emerald-500/20 bg-emerald-500/10">
+                <Car className="h-5 w-5 text-emerald-400" />
+              </div>
+
+              <h2 className="text-xl font-black tracking-tight text-white sm:text-2xl">
+                {editId ? 'Editar Veículo' : 'Novo Veículo'}
+              </h2>
+
+              <p className="mt-1 text-xs text-slate-500">
+                Preencha as especificações técnicas do veículo.
+              </p>
+            </div>
+
+            {erroAcao && (
+              <div className="mb-5 flex items-start gap-2 rounded-xl border border-red-500/20 bg-red-500/5 p-3 text-sm text-red-300">
+                <AlertCircle size={17} className="mt-0.5 shrink-0" />
+                {erroAcao}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+
+              <div>
+                <label className={camposLabel}>
+                  Placa *
+                </label>
+
+                <input
+                  className={`${camposInput} font-semibold uppercase`}
+                  placeholder="ABC-1234"
+                  value={form.placa}
+                  onChange={(e) =>
+                    setForm({
+                      ...form,
+                      placa: e.target.value.toUpperCase(),
+                    })
+                  }
+                  maxLength={10}
+                />
+              </div>
+
+              <div>
+                <label className={camposLabel}>
+                  Status operacional
+                </label>
+
+                <select
+                  className={camposInput}
+                  value={form.status}
+                  onChange={(e) =>
+                    setForm({
+                      ...form,
+                      status: e.target.value,
+                    })
+                  }
+                >
+                  <option value="DISPONIVEL">Disponível</option>
+                  <option value="MANUTENCAO">Em Manutenção</option>
+                  <option value="OCUPADO">Em Viagem</option>
+                  <option value="INATIVO">Inativo</option>
+                </select>
+              </div>
+
+              <div>
+                <label className={camposLabel}>
+                  Marca
+                </label>
+
+                <input
+                  className={camposInput}
+                  placeholder="Ex: Volvo, Scania, Fiat..."
+                  value={form.marca}
+                  onChange={(e) =>
+                    setForm({
+                      ...form,
+                      marca: e.target.value,
+                    })
+                  }
+                />
+              </div>
+
+              <div>
+                <label className={camposLabel}>
+                  Modelo *
+                </label>
+
+                <input
+                  className={camposInput}
+                  placeholder="Ex: FH 540 / Uno 1.0"
+                  value={form.modelo}
+                  onChange={(e) =>
+                    setForm({
+                      ...form,
+                      modelo: e.target.value,
+                    })
+                  }
+                />
+              </div>
+
+              <div>
+                <label className={camposLabel}>
+                  Tipo / Categoria
+                </label>
+
+                <input
+                  className={camposInput}
+                  placeholder="Ex: Caminhão, Van, Passeio"
+                  value={form.tipo}
+                  onChange={(e) =>
+                    setForm({
+                      ...form,
+                      tipo: e.target.value,
+                    })
+                  }
+                />
+              </div>
+
+              <div>
+                <label className={camposLabel}>
+                  Ano de fabricação
+                </label>
+
+                <input
+                  type="number"
+                  min="1900"
+                  max={new Date().getFullYear() + 1}
+                  className={`${camposInput} font-mono`}
+                  value={form.ano}
+                  onChange={(e) =>
+                    setForm({
+                      ...form,
+                      ano: Number(e.target.value),
+                    })
+                  }
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className={camposLabel}>
+                  Odômetro · KM atual
+                </label>
+
+                <div className="relative">
+                  <input
+                    type="number"
+                    min="0"
+                    className={`${camposInput} pr-14 font-mono`}
+                    placeholder="Ex: 85000"
+                    value={form.km_atual}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        km_atual: Number(e.target.value),
+                      })
+                    }
+                  />
+
+                  <span className="absolute right-4 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-500">
+                    KM
+                  </span>
+                </div>
+              </div>
+
+            </div>
+
+            <div className="mt-7 flex flex-col-reverse gap-3 border-t border-slate-800 pt-5 sm:flex-row sm:justify-end">
+
+              <button
+                type="button"
+                onClick={fecharModal}
+                disabled={salvando}
+                className="rounded-xl border border-slate-700 bg-slate-800/60 px-5 py-3 text-sm font-semibold text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void salvarVeiculo()}
+                disabled={salvando}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 py-3 text-sm font-bold text-[#06251c] shadow-lg shadow-emerald-500/10 transition hover:bg-emerald-400 disabled:opacity-50"
+              >
+                {salvando && (
+                  <RefreshCw size={15} className="animate-spin" />
+                )}
+
+                {salvando ? 'Salvando...' : 'Salvar Veículo'}
+              </button>
+
+            </div>
+          </div>
         </div>
       )}
+
     </div>
+  )
+}
+
+function WrenchIcon() {
+  return (
+    <Fuel className="h-5 w-5 text-amber-400" />
   )
 }
